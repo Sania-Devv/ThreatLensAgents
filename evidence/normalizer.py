@@ -44,27 +44,39 @@ ALIAS_LOOKUP = {
     for alias in aliases
 }
 
+def normalize_record(record, field_mapping=None):
 
-def normalize_record(record):
+    custom_lookup = {}
+
+    if field_mapping:
+        custom_lookup = {
+            normalize_key(original): standard
+            for standard, original in field_mapping.items()
+        }
+
     normalized = {
-    "timestamp": None,
-    "user": None,
-    "source_user": None,
-    "destination_user": None,
-    "host": None,
-    "source_host": None,
-    "destination_host": None,
-    "source_ip": None,
-    "destination_ip": None,
-    "destination_port": None,
-    "process_name": None,
-    "command_line": None,
-    "status": None,
-    "event_type": None,
-   }
+        "timestamp": None,
+        "user": None,
+        "source_user": None,
+        "destination_user": None,
+        "host": None,
+        "source_host": None,
+        "destination_host": None,
+        "source_ip": None,
+        "destination_ip": None,
+        "destination_port": None,
+        "process_name": None,
+        "command_line": None,
+        "status": None,
+        "event_type": None,
+    }
+
     for key, value in record.items():
 
-        canonical = ALIAS_LOOKUP.get(normalize_key(key))
+        canonical = (
+            custom_lookup.get(normalize_key(key))
+            or ALIAS_LOOKUP.get(normalize_key(key))
+        )
 
         if canonical is None:
             continue
@@ -72,10 +84,10 @@ def normalize_record(record):
         if normalized[canonical] is None and value not in (None, ""):
             normalized[canonical] = value
 
-    # Preserve original record and its source information.
     normalized["_source_file"] = record.get("_source_file")
     normalized["_record_number"] = record.get("_record_number")
     normalized["_raw_record"] = record.get("_raw_record", record.copy())
+
     normalized["_original_fields"] = {
         key: value
         for key, value in record.items()
@@ -84,12 +96,15 @@ def normalize_record(record):
 
     return normalized
 
+def normalize_records(records, field_mapping=None):
 
-def normalize_records(records):
     if not isinstance(records, list):
         raise TypeError("Expected a list of log records.")
 
-    return [normalize_record(record) for record in records]
+    return [
+        normalize_record(record, field_mapping)
+        for record in records
+    ]
 
 
 if __name__ == "__main__":

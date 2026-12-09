@@ -1,0 +1,14 @@
+### Investigation Report
+
+* **Total Records:** 2,000
+* **Total Findings:** 621
+* **Trust Score:** 60 / 100 (Medium)
+* **Top Risks:** 
+  - SMB (Port 445) and RDP (Port 3389) network traffic observed across multiple hosts.
+  - Frequent authentication events closely followed by process execution (`cmd.exe`, `powershell.exe`).
+  - Low schema confidence and missing detection rules for DNS and Red Team candidate logs.
+
+### Analyst Recommendations
+- Verify host direction mappings and validate authentication-to-process correlation logs.
+- Implement dedicated parsing and detection rules for DNS and Red Team log sources.
+- Investigate hosts with repeated SMB and RDP traffic patterns for unauthorized access.

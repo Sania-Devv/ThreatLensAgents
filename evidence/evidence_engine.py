@@ -97,6 +97,13 @@ def make_reference(record):
             "source_host",
             "destination_host",
         ),
+        "process_name": get_value(
+            record,
+            "process_name",
+            "process",
+            "image",
+            "executable",
+        ),
     }
 
 
@@ -425,17 +432,23 @@ def analyze_logs(
                 "RDP" if port == "3389" else "SMB"
             )
 
+            
             add_finding(
                 findings,
                 f"{service} network activity",
                 "Medium",
                 (
                     f"Network activity to destination port {port} "
-                    "was observed. This does not prove a successful "
-                    "RDP session or SMB share access."
+                    "was observed. This does not prove "
+                    + (
+                        "a successful RDP session."
+                        if service == "RDP"
+                        else "successful SMB share access."
+                    )
                 ),
                 [record],
             )
+
         
     # ---------------------------------
     # 6. Cross-log correlation
@@ -483,10 +496,12 @@ def analyze_logs(
             continue
 
         auth_hosts = get_host_values(auth)
-        auth_destination = (
-            auth_hosts["destination_host"]
+        auth_source = (
+            auth_hosts["source_host"]
             or auth_hosts["host"]
-        )
+         )
+        
+        
 
         # ---------------------------------
         # 6A. Authentication -> Process
@@ -519,9 +534,9 @@ def analyze_logs(
 
             # Process must run on the authenticated destination host
             if not (
-                auth_destination
+                auth_source
                 and process_host
-                and auth_destination == process_host
+                and auth_source == process_host
             ):
                 continue
 

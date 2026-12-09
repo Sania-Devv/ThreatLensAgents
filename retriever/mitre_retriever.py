@@ -189,7 +189,7 @@ def retrieve_mitre_knowledge(query, top_k=3):
 
 if __name__ == "__main__":
 
-    question = "Show me all login activity and repeated failed logins"
+    question = "Show me authentication failures, repeated failures and password guessing"
 
     matches = retrieve_mitre_knowledge(question)
 

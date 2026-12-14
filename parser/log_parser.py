@@ -1,10 +1,25 @@
 
 import csv
 import json
+import re
 from pathlib import Path
 
 
-SUPPORTED_FORMATS = {".csv", ".txt", ".json", ".jsonl", ".ndjson"}
+SUPPORTED_FORMATS = {
+    ".csv", ".txt", ".json", ".jsonl", ".ndjson", ".log"
+}
+
+
+APACHE_LOG_PATTERN = re.compile(
+    r'^(?P<ip>\S+) \S+ \S+ '
+    r'\[(?P<timestamp>[^\]]+)\] '
+    r'"(?P<method>\S+) (?P<endpoint>.*?) (?P<protocol>[^"]+)" '
+    r'(?P<status>\d{3}) (?P<response_bytes>\S+) '
+    r'"(?P<referrer>[^"]*)" '
+    r'"(?P<user_agent>[^"]*)" '
+    r'"(?P<forwarded_ip>[^"]*)" '
+    r'response-time=(?P<response_time>[\d.]+)$'
+)
 
 
 def attach_metadata(record, file_path, record_number, raw_record):
@@ -24,8 +39,11 @@ def read_json(file_path):
         records = data
     elif isinstance(data, dict):
         records = next(
-            (data[key] for key in ("records", "events", "data", "logs")
-             if isinstance(data.get(key), list)),
+            (
+                data[key]
+                for key in ("records", "events", "data", "logs")
+                if isinstance(data.get(key), list)
+            ),
             [data]
         )
     else:
@@ -73,7 +91,9 @@ def read_delimited(file_path, column_names=None):
         file.seek(0)
 
         try:
-            dialect = csv.Sniffer().sniff(sample, delimiters=",\t|;")
+            dialect = csv.Sniffer().sniff(
+                sample, delimiters=",\t|;"
+            )
         except csv.Error:
             raise ValueError("Could not detect file delimiter.")
 
@@ -110,10 +130,47 @@ def read_delimited(file_path, column_names=None):
             record = dict(zip(headers, values))
 
             result.append(
-                attach_metadata(record, file_path, number, values.copy())
+                attach_metadata(
+                    record, file_path, number, values.copy()
+                )
             )
 
         return result
+
+
+def read_apache_log(file_path):
+    result = []
+
+    with file_path.open("r", encoding="utf-8-sig") as file:
+        for number, line in enumerate(file, start=1):
+            line = line.rstrip("\r\n")
+
+            if not line:
+                continue
+
+            match = APACHE_LOG_PATTERN.match(line)
+
+            if not match:
+                raise ValueError(
+                    f"Unsupported Apache log format at line {number}: "
+                    f"{line[:150]}"
+                )
+
+            record = match.groupdict()
+
+            record["status"] = record.pop("status")
+            record["source_ip"] = record.pop("ip")
+
+            result.append(
+                attach_metadata(
+                    record,
+                    file_path,
+                    number,
+                    line
+                )
+            )
+
+    return result
 
 
 def read_log_file(file_path, column_names=None):
@@ -125,17 +182,30 @@ def read_log_file(file_path, column_names=None):
     extension = file_path.suffix.lower()
 
     if extension not in SUPPORTED_FORMATS:
-        raise ValueError(f"Unsupported file format: {extension}")
+        raise ValueError(
+            f"Unsupported file format: {extension}"
+        )
 
     if extension == ".json":
         if column_names:
-            raise ValueError("JSON does not require column_names.")
+            raise ValueError(
+                "JSON does not require column_names."
+            )
         records = read_json(file_path)
 
     elif extension in {".jsonl", ".ndjson"}:
         if column_names:
-            raise ValueError("JSONL does not require column_names.")
+            raise ValueError(
+                "JSONL does not require column_names."
+            )
         records = read_jsonl(file_path)
+
+    elif extension == ".log":
+        if column_names:
+            raise ValueError(
+                "Apache logs do not require column_names."
+            )
+        records = read_apache_log(file_path)
 
     else:
         records = read_delimited(file_path, column_names)

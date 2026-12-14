@@ -34,7 +34,15 @@ DETECTION_RULES = {
         "status": "NO_DEDICATED_RULES",
         "rules": [],
         "gap": "Dedicated red-team event detection rules are not implemented."
-    }
+    },
+    "WEB_ACCESS": {
+    "status": "PARTIAL_RULES",
+    "rules": [
+        "Repeated failed POST login attempts",
+        "Web login brute-force detection (MITRE T1110)"
+    ],
+    "gap": "Web brute-force detection is implemented, but other web attack detection rules are not yet configured."
+},
 }
 
 

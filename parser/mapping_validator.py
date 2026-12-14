@@ -4,7 +4,12 @@ STANDARD_FIELDS = {
     "timestamp", "user", "source_user", "destination_user",
     "host", "source_host", "destination_host",
     "source_ip", "destination_ip", "destination_port",
-    "process_name", "command_line", "status", "event_type"
+    "process_name", "command_line", "status", "event_type",
+
+    # HTTP / Web access fields
+    "method", "endpoint", "protocol",
+    "response_bytes", "referrer", "user_agent",
+    "response_time", "forwarded_ip"
 }
 
 

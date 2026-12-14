@@ -1,16 +1,11 @@
-
+import json
 import os
 import sys
-import json
 from pathlib import Path
 
 from dotenv import load_dotenv
 from agno.agent import Agent
 from agno.models.google import Gemini
-
-# ==========================================
-# 1. PROJECT SETUP
-# ==========================================
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
@@ -20,151 +15,121 @@ load_dotenv(BASE_DIR / ".env")
 MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 from backend.pipeline import process_log_files
-from ai_core.agent import prepare_findings_summary
-
 
 LAST_RESULT = None
 
 
-# ==========================================
-# 2. TOOL: INVESTIGATE LOGS
-# ==========================================
+def summarize_findings(findings: list[dict]) -> list[dict]:
+    return [
+        {
+            "title": finding.get("title"),
+            "severity": finding.get("severity"),
+            "description": finding.get("description"),
+            "evidence_count": len(finding.get("evidence", [])),
+        }
+        for finding in findings
+    ]
+
 
 def investigate_logs(file_paths: list[str], analyst_question: str) -> str:
     global LAST_RESULT
 
     try:
-        paths = list(dict.fromkeys(
-            Path(p).resolve() for p in file_paths
-        ))
+        paths = list(dict.fromkeys(Path(path).resolve() for path in file_paths))
 
         for path in paths:
             if not path.is_file():
                 return f"File not found: {path}"
 
-        print("\n[ThreatLens] Processing uploaded log files...")
+        print("\n[ThreatLens] Processing log files...")
 
         LAST_RESULT = process_log_files(paths)
 
-        summary = {
+        result = {
             "analyst_question": analyst_question,
-            "total_records": LAST_RESULT["total_records"],
-            "total_findings": LAST_RESULT["total_findings"],
-            "finding_categories": prepare_findings_summary(
-                LAST_RESULT["findings"]
+            "total_records": LAST_RESULT.get("total_records", 0),
+            "total_findings": LAST_RESULT.get("total_findings", 0),
+            "finding_categories": summarize_findings(
+                LAST_RESULT.get("findings", [])
             ),
-            "schemas": LAST_RESULT["schemas"],
-            "trust_assessment": LAST_RESULT["trust_assessment"],
+            "schemas": LAST_RESULT.get("schemas", {}),
+            "trust_assessment": LAST_RESULT.get("trust_assessment", {}),
         }
 
-        return json.dumps(summary, default=str)
+        return json.dumps(result, default=str)
 
     except Exception as error:
         return f"Investigation failed: {error}"
 
 
-# ==========================================
-# 3. TOOL: INVESTIGATION CONTEXT
-# ==========================================
-
-def get_investigation_context() -> str:
-
+def get_investigation_context(include_evidence: bool = False) -> str:
     if LAST_RESULT is None:
-        return "No investigation available. Upload log files first."
+        return "No investigation is available. Start a new investigation first."
+
+    findings = LAST_RESULT.get("findings", [])
 
     context = {
-        "total_records": LAST_RESULT["total_records"],
-        "total_findings": LAST_RESULT["total_findings"],
-        "finding_categories": prepare_findings_summary(
-            LAST_RESULT["findings"]
-        ),
-        "schemas": LAST_RESULT["schemas"],
-        "trust_assessment": LAST_RESULT["trust_assessment"],
+        "total_records": LAST_RESULT.get("total_records", 0),
+        "total_findings": LAST_RESULT.get("total_findings", 0),
+        "finding_categories": summarize_findings(findings),
+        "schemas": LAST_RESULT.get("schemas", {}),
+        "trust_assessment": LAST_RESULT.get("trust_assessment", {}),
+        "authentication_statistics": LAST_RESULT.get("authentication_statistics", {}),
     }
+
+    if include_evidence:
+        context["findings"] = findings
 
     return json.dumps(context, default=str)
 
-def get_detailed_findings() -> str:
-    if LAST_RESULT is None:
-        return "No investigation available."
-
-    results = []
-
-    for finding in LAST_RESULT["findings"]:
-        if finding.get("title") != "Authentication followed by process activity":
-            continue
-
-        evidence = finding.get("evidence", [])
-
-        auth = [e for e in evidence if e.get("file") == "auth.txt"]
-        processes = [e for e in evidence if e.get("file") == "proc.txt"]
-
-        for a in auth:
-            for p in processes:
-                results.append({
-                    "user": a.get("user"),
-                    "host": a.get("host"),
-                    "auth_record": a.get("record_number"),
-                    "auth_timestamp": a.get("timestamp"),
-                    "process_record": p.get("record_number"),
-                    "process_timestamp": p.get("timestamp"),
-                    "process_user": p.get("user"),
-                    "process_name": p.get("process_name", "Not available")
-                })
-
-    return json.dumps(results, indent=2)
-# ==========================================
-# 4. AGNO INVESTIGATION AGENT
-# ==========================================
 
 threatlens_agent = Agent(
     name="ThreatLens Investigation Agent",
-
     model=Gemini(id=MODEL),
-
     tools=[
         investigate_logs,
         get_investigation_context,
-        get_detailed_findings,
     ],
-
     instructions=[
-        "You are ThreatLens, a professional SOC investigation agent.",
+        "You are ThreatLens, a SOC investigation assistant.",
 
         "For every new investigation, call investigate_logs.",
-        "Use actual backend results and evidence only.",
-        "Never invent events, timestamps, users or hosts.",
 
-        "Default investigation reports must be short, maximum 150 words.",
-        "Include total records, findings, trust score and top risks.",
-        "Give 2-3 practical analyst recommendations.",
+       "For follow-up questions, call get_investigation_context only. "
+       "Do not call investigate_logs again  unless the analyst explicitly "
+       "provides new files or requests a new   investigation.",
 
-        "For follow-up questions, call get_investigation_context.",
-        "Answer follow-up questions directly and briefly.",
-        "Do not generate a complete report for simple questions.",
+       "Use authentication_statistics directly for exact successful "
+       "and failed login counts. Never estimate or infer these numbers.",
 
-        "Suspicious indicators do not automatically mean confirmed attacks.",
-        "Clearly explain evidence limitations and detection gaps.",
-        "Use get_detailed_findings for complete evidence and source record numbers.",
-        "Do not summarize or truncate get_detailed_findings results. "
-        "Report the exact total returned by the tool.",
+       "Set include_evidence to true only when the analyst asks for exact "
+       "evidence, timestamps, source files, or record numbers.",
+
+        "Use tool results only. Never invent events, users, hosts, "
+        "timestamps, source files, record numbers, or attacks.",
+
+        "Suspicious indicators are not confirmed attacks. Clearly state "
+        "evidence limitations and detection gaps.",
+
+        "For a new investigation, provide a short report of maximum "
+        "150 words. Include total records, total findings, trust score, "
+        "top risks, and 2 or 3 practical recommendations.",
+
+        "For follow-up questions, answer directly and briefly. Do not "
+        "repeat the full report unless the analyst asks for it.",
     ],
-
     markdown=True,
 )
 
 
 if __name__ == "__main__":
-
     while True:
-
         files = []
 
         print("\n" + "=" * 55)
         print("THREATLENS - AGNO INVESTIGATION AGENT")
         print("=" * 55)
-
-        print("\nEnter your security log file paths.")
+        print("\nEnter security log file paths.")
         print("Press Enter when finished. Type exit to close.")
 
         while True:
@@ -204,29 +169,24 @@ if __name__ == "__main__":
             question = "Investigate these logs and generate a short SOC report."
 
         prompt = f"""
-The analyst has provided these security log files:
+        The analyst provided these security log files:
 
-{json.dumps([str(p) for p in files])}
+        {json.dumps([str(path) for path in files])}
 
-Analyst question:
-{question}
+        Analyst question:
+        {question}
 
-You MUST call investigate_logs with these exact file paths
-and the analyst question.
-
-Use actual investigation evidence only.
-Generate a short SOC investigation report.
-"""
+        Call investigate_logs with the exact file paths and analyst question.
+        Use actual investigation evidence only.
+        Generate a short SOC investigation report.
+        """
 
         print("\n" + "=" * 55)
         print("THREATLENS AGENT RESPONSE")
         print("=" * 55)
 
         try:
-            threatlens_agent.print_response(
-                prompt,
-                stream=True
-            )
+            threatlens_agent.print_response(prompt, stream=True)
 
             while True:
                 followup = input(
@@ -242,13 +202,13 @@ Generate a short SOC investigation report.
                 if followup:
                     threatlens_agent.print_response(
                         f"""
-Call get_investigation_context.
-Answer using actual investigation evidence only.
+                        Call get_investigation_context when needed.
 
-Analyst question: {followup}
-""",
-                        stream=True
+                        Analyst question:
+                        {followup}
+                        """,
+                        stream=True,
                     )
 
         except Exception as error:
-            print("Agent error:", error)
+            print(f"Agent error: {error}")

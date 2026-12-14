@@ -2,10 +2,23 @@
 from collections import defaultdict
 from datetime import datetime, timezone
 
+
+# =====================================
 # CONFIGURATION
-#time diff  2 logs event 300 is qual to 5 min 
+# =====================================
+
 CORRELATION_WINDOW_SECONDS = 300
 FAILED_LOGIN_THRESHOLD = 5
+
+WEB_FAILED_LOGIN_THRESHOLD = 5
+WEB_LOGIN_WINDOW_SECONDS = 300
+
+WEB_LOGIN_ENDPOINTS = {
+    "/user/login/",
+    "//user/login/",
+}
+
+WEB_FAILED_LOGIN_STATUS_CODES = {"404"}
 
 SUSPICIOUS_PROCESS_NAMES = {
     "powershell.exe",
@@ -49,6 +62,19 @@ def parse_timestamp(value):
         return parsed.timestamp()
 
     except (ValueError, TypeError):
+        pass
+
+    # Apache access log timestamp:
+    # 19/Oct/2026:08:30:35 +0000
+    try:
+        parsed = datetime.strptime(
+            str(value),
+            "%d/%b/%Y:%H:%M:%S %z"
+        )
+
+        return parsed.timestamp()
+
+    except (ValueError, TypeError):
         return None
 
 
@@ -61,6 +87,7 @@ def get_value(record, *keys):
             return str(value).strip()
 
     return None
+
 
 def get_host_values(record):
 
@@ -97,6 +124,10 @@ def make_reference(record):
             "source_host",
             "destination_host",
         ),
+        "source_ip": get_value(record, "source_ip"),
+        "endpoint": get_value(record, "endpoint"),
+        "method": get_value(record, "method"),
+        "status": get_value(record, "status"),
         "process_name": get_value(
             record,
             "process_name",
@@ -137,15 +168,121 @@ def is_auth_record(record):
     )
 
 
+# =====================================
+# WEB LOGIN DETECTION
+# =====================================
+
+def is_failed_web_login(record):
+
+    method = get_value(record, "method")
+    endpoint = get_value(record, "endpoint")
+    status = get_value(record, "status")
+
+    if not method or not endpoint or not status:
+        return False
+
+    normalized_endpoint = endpoint.rstrip("/") or "/"
+
+    normalized_endpoints = {
+        item.rstrip("/") or "/"
+        for item in WEB_LOGIN_ENDPOINTS
+    }
+
+    return (
+        method.upper() == "POST"
+        and normalized_endpoint in normalized_endpoints
+        and status in WEB_FAILED_LOGIN_STATUS_CODES
+    )
+
+
+def detect_web_brute_force(records, findings):
+
+    failed_groups = defaultdict(list)
+
+    # Group failed login attempts by source IP and endpoint
+    for record in records:
+
+        if not is_failed_web_login(record):
+            continue
+
+        source_ip = get_value(record, "source_ip")
+
+        if not source_ip:
+            continue
+
+        endpoint = get_value(record, "endpoint")
+
+        failed_groups[
+            (source_ip, endpoint)
+        ].append(record)
+
+    for (source_ip, endpoint), group in failed_groups.items():
+
+        timed_records = []
+
+        for record in group:
+
+            event_time = parse_timestamp(
+                record.get("timestamp")
+            )
+
+            if event_time is not None:
+                timed_records.append(
+                    (event_time, record)
+                )
+
+        timed_records.sort(key=lambda item: item[0])
+
+        # Sliding time window
+        for index, (start_time, _) in enumerate(timed_records):
+
+            matched = [
+                record
+                for event_time, record in timed_records[index:]
+                if (
+                    event_time - start_time
+                    <= WEB_LOGIN_WINDOW_SECONDS
+                )
+            ]
+
+            if len(matched) >= WEB_FAILED_LOGIN_THRESHOLD:
+
+                add_finding(
+                    findings,
+                    "Possible Web Login Brute Force",
+                    "High",
+                    (
+                        f"{len(matched)} failed POST login attempts "
+                        f"from source IP {source_ip} to {endpoint} "
+                        f"within {WEB_LOGIN_WINDOW_SECONDS} seconds. "
+                        "MITRE ATT&CK T1110 - Brute Force. "
+                        "This is suspicious activity requiring "
+                        "investigation, not proof of compromise."
+                    ),
+                    matched,
+                    mitre_technique={
+                        "id": "T1110",
+                        "name": "Brute Force",
+                    },
+                )
+
+                break
+
+
+# =====================================
+# FINDING CREATION
+# =====================================
+
 def add_finding(
     findings,
     title,
     severity,
     description,
     records,
+    mitre_technique=None,
 ):
 
-    findings.append({
+    finding = {
         "title": title,
         "severity": severity,
         "description": description,
@@ -153,7 +290,12 @@ def add_finding(
             make_reference(record)
             for record in records
         ],
-    })
+    }
+
+    if mitre_technique:
+        finding["mitre_technique"] = mitre_technique
+
+    findings.append(finding)
 
 
 # =====================================
@@ -163,9 +305,6 @@ def add_finding(
 def prepare_records(normalized_files):
 
     records = []
-
-    # Multiple files:
-    # {"auth.txt": [...], "proc.txt": [...]}
 
     if isinstance(normalized_files, dict):
 
@@ -189,9 +328,6 @@ def prepare_records(normalized_files):
                 )
 
                 records.append(record)
-
-    # Combined records:
-    # [...]
 
     elif isinstance(normalized_files, list):
 
@@ -278,10 +414,20 @@ def analyze_logs(
                     "legitimate causes must also be considered."
                 ),
                 group,
+                mitre_technique={
+                    "id": "T1110",
+                    "name": "Brute Force",
+                },
             )
 
     # ---------------------------------
-    # 3. Failed login followed by success
+    # 3. Web login brute force - T1110
+    # ---------------------------------
+
+    detect_web_brute_force(records, findings)
+
+    # ---------------------------------
+    # 4. Failed login followed by success
     # ---------------------------------
 
     success_groups = defaultdict(list)
@@ -348,7 +494,7 @@ def analyze_logs(
                     )
 
     # ---------------------------------
-    # 4. Suspicious process activity
+    # 5. Suspicious process activity
     # ---------------------------------
 
     process_records = []
@@ -412,7 +558,7 @@ def analyze_logs(
             )
 
     # ---------------------------------
-    # 5. RDP and SMB network indicators
+    # 6. RDP and SMB network indicators
     # ---------------------------------
 
     network_records = []
@@ -432,7 +578,6 @@ def analyze_logs(
                 "RDP" if port == "3389" else "SMB"
             )
 
-            
             add_finding(
                 findings,
                 f"{service} network activity",
@@ -449,23 +594,22 @@ def analyze_logs(
                 [record],
             )
 
-        
     # ---------------------------------
-    # 6. Cross-log correlation
+    # 7. Cross-log correlation
     # ---------------------------------
 
-    # Avoid adding the same source record more than once
     def get_record_key(record):
+
         source_file = record.get("_source_file")
         record_number = record.get("_record_number")
 
         if source_file is not None and record_number is not None:
             return (source_file, record_number)
 
-        # Fallback when source reference is unavailable
         return id(record)
 
     def get_auth_username(record):
+
         return get_value(
             record,
             "user",
@@ -474,37 +618,36 @@ def analyze_logs(
         )
 
     def username_matches(auth, related):
+
         auth_user = get_auth_username(auth)
         related_user = get_value(related, "user")
 
-        # Compare usernames when both records provide them
         if auth_user and related_user:
             return auth_user.lower() == related_user.lower()
 
-        # Missing username does not automatically reject a match
         return True
 
     for auth in auth_records:
 
-        # Only successful authentication is used
         if not is_successful_login(auth):
             continue
 
-        auth_time = parse_timestamp(auth.get("timestamp"))
+        auth_time = parse_timestamp(
+            auth.get("timestamp")
+        )
 
         if auth_time is None:
             continue
 
         auth_hosts = get_host_values(auth)
+
         auth_source = (
             auth_hosts["source_host"]
             or auth_hosts["host"]
-         )
-        
-        
+        )
 
         # ---------------------------------
-        # 6A. Authentication -> Process
+        # 7A. Authentication -> Process
         # ---------------------------------
 
         matched_processes = []
@@ -521,7 +664,6 @@ def analyze_logs(
 
             difference = process_time - auth_time
 
-            # Process must occur after authentication
             if not (0 <= difference <= correlation_window):
                 continue
 
@@ -532,7 +674,6 @@ def analyze_logs(
                 or process_hosts["source_host"]
             )
 
-            # Process must run on the authenticated destination host
             if not (
                 auth_source
                 and process_host
@@ -540,7 +681,6 @@ def analyze_logs(
             ):
                 continue
 
-            # Compare usernames whenever both are available
             if not username_matches(auth, process):
                 continue
 
@@ -570,7 +710,7 @@ def analyze_logs(
             )
 
         # ---------------------------------
-        # 6B. Authentication -> Network
+        # 7B. Authentication -> Network
         # ---------------------------------
 
         matched_network = []
@@ -587,7 +727,6 @@ def analyze_logs(
 
             difference = network_time - auth_time
 
-            # Network event must occur after authentication
             if not (0 <= difference <= correlation_window):
                 continue
 
@@ -607,11 +746,9 @@ def analyze_logs(
                 == network_hosts["destination_host"]
             )
 
-            # Preserve source-to-source and destination-to-destination roles
             if not (same_source or same_destination):
                 continue
 
-            # Compare usernames whenever both are available
             if not username_matches(auth, network):
                 continue
 
@@ -641,7 +778,7 @@ def analyze_logs(
             )
 
     # ---------------------------------
-    # 7. Final result
+    # 8. Final result
     # ---------------------------------
 
     return {

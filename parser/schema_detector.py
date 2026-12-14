@@ -28,6 +28,13 @@ FIELD_ALIASES = {
     "source_ip": [
         "source_ip", "src_ip", "client_ip", "source_address"
     ],
+    "method": ["method", "http_method"],
+    "endpoint": ["endpoint", "path", "request_path", "uri"],
+    "protocol": ["protocol", "http_protocol"],
+    "response_time": ["response_time", "request_time"],
+    "response_bytes": ["response_bytes", "bytes_sent"],
+    "user_agent": ["user_agent", "http_user_agent"],
+    "referrer": ["referrer", "http_referer"],
     "destination_ip": [
         "destination_ip", "dest_ip", "server_ip"
     ],
@@ -105,11 +112,20 @@ def detect_schema(records):
     for standard, candidates in mapping_candidates.items():
         mapping[standard] = candidates.most_common(1)[0][0]
 
-    detected_fields = set(mapping.keys())
-        # Identify likely log type
+        detected_fields = set(mapping.keys())
+
+    # Identify likely log type
     confidence = "HIGH"
 
-    if "process_name" in detected_fields or "command_line" in detected_fields:
+    if (
+        "method" in detected_fields
+        and "endpoint" in detected_fields
+        and "status" in detected_fields
+        and "source_ip" in detected_fields
+    ):
+        log_type = "WEB_ACCESS"
+
+    elif "process_name" in detected_fields or "command_line" in detected_fields:
         log_type = "PROCESS"
 
     elif "destination_port" in detected_fields:
@@ -146,7 +162,8 @@ def detect_schema(records):
     else:
         log_type = "UNKNOWN"
         confidence = "LOW"
-    
+
+    # Do not guess source/destination host direction
 
     # Do not guess source/destination host direction
     direction_status = "NOT_APPLICABLE"

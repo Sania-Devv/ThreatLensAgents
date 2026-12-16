@@ -25,3 +25,9 @@ Thumbs.db
 
 # Test cache
 .pytest_cache/
+# Local security evidence and generated reports
+evidence/*.jsonl
+reports/*.txt
+
+# Separate Wazuh MCP repository
+Wazuh-MCP-Server/

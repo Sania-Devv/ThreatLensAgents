@@ -1,11 +1,14 @@
+
 import json
 import os
 import sys
 from pathlib import Path
-
+from datetime import datetime
 from dotenv import load_dotenv
 from agno.agent import Agent
 from agno.models.google import Gemini
+from retriever.mitre_retriever import retrieve_mitre_knowledge
+
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
@@ -16,7 +19,31 @@ MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 from backend.pipeline import process_log_files
 
-LAST_RESULT = None
+RESULT_FILE = BASE_DIR / "tmp" / "last_investigation.json"
+
+FOOD_ORDERING_EVENTS_FILE = (
+    BASE_DIR / "evidence" / "food_ordering_events.jsonl"
+)
+
+
+def load_last_result():
+    if RESULT_FILE.exists():
+        try:
+            return json.loads(RESULT_FILE.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return None
+    return None
+
+
+def save_last_result(result):
+    RESULT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    RESULT_FILE.write_text(
+        json.dumps(result, indent=2, default=str),
+        encoding="utf-8"
+    )
+
+
+LAST_RESULT = load_last_result()
 
 
 def summarize_findings(findings: list[dict]) -> list[dict]:
@@ -29,6 +56,23 @@ def summarize_findings(findings: list[dict]) -> list[dict]:
         }
         for finding in findings
     ]
+REPORT_DIR = BASE_DIR / "reports"
+
+
+def save_soc_report(report: str) -> str:
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+
+    filename = (
+        f"soc_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+    )
+
+    report_path = REPORT_DIR / filename
+
+    report_path.write_text(report, encoding="utf-8")
+
+    print(f"\n[ThreatLens] SOC report saved: {report_path}")
+
+    return str(report_path)
 
 
 def investigate_logs(file_paths: list[str], analyst_question: str) -> str:
@@ -44,6 +88,7 @@ def investigate_logs(file_paths: list[str], analyst_question: str) -> str:
         print("\n[ThreatLens] Processing log files...")
 
         LAST_RESULT = process_log_files(paths)
+        save_last_result(LAST_RESULT)
 
         result = {
             "analyst_question": analyst_question,
@@ -63,6 +108,11 @@ def investigate_logs(file_paths: list[str], analyst_question: str) -> str:
 
 
 def get_investigation_context(include_evidence: bool = False) -> str:
+    global LAST_RESULT
+
+    if LAST_RESULT is None:
+        LAST_RESULT = load_last_result()
+
     if LAST_RESULT is None:
         return "No investigation is available. Start a new investigation first."
 
@@ -74,7 +124,9 @@ def get_investigation_context(include_evidence: bool = False) -> str:
         "finding_categories": summarize_findings(findings),
         "schemas": LAST_RESULT.get("schemas", {}),
         "trust_assessment": LAST_RESULT.get("trust_assessment", {}),
-        "authentication_statistics": LAST_RESULT.get("authentication_statistics", {}),
+        "authentication_statistics": LAST_RESULT.get(
+            "authentication_statistics", {}
+        ),
     }
 
     if include_evidence:
@@ -83,40 +135,80 @@ def get_investigation_context(include_evidence: bool = False) -> str:
     return json.dumps(context, default=str)
 
 
+def get_food_ordering_security_events(
+    include_evidence: bool = True
+) -> str:
+    """Read and summarize Food Ordering security events."""
+
+    if not FOOD_ORDERING_EVENTS_FILE.exists():
+        return "No Food Ordering security events file found."
+
+    events = []
+
+    try:
+        with FOOD_ORDERING_EVENTS_FILE.open(
+            "r", encoding="utf-8"
+        ) as file:
+            for line in file:
+                if not line.strip():
+                    continue
+
+                try:
+                    events.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+
+        alerts = [
+            event for event in events
+            if event.get("event_type") == "threat_detection"
+        ]
+
+        technique_counts = {}
+
+        for alert in alerts:
+            technique = alert.get("details", {}).get(
+                "technique_id", "Unknown"
+            )
+            technique_counts[technique] = (
+                technique_counts.get(technique, 0) + 1
+            )
+
+        result = {
+            "application": "FoodOrdering",
+            "total_events": len(events),
+            "total_alerts": len(alerts),
+            "technique_counts": technique_counts,
+            "alert_types": [
+                alert.get("action") for alert in alerts
+            ],
+        }
+
+        if include_evidence:
+            result["alert_evidence"] = alerts
+
+        return json.dumps(result, default=str)
+
+    except OSError as error:
+        return f"Unable to read Food Ordering events: {error}"
+
+
 threatlens_agent = Agent(
     name="ThreatLens Investigation Agent",
     model=Gemini(id=MODEL),
     tools=[
         investigate_logs,
         get_investigation_context,
+        get_food_ordering_security_events,
+        retrieve_mitre_knowledge,
     ],
     instructions=[
-        "You are ThreatLens, a SOC investigation assistant.",
+        "For Food Ordering investigations, never generate or assume a trust score.",
 
-        "For every new investigation, call investigate_logs.",
+"Describe T1110 and T1078 as detected suspicious activity, "
+"not confirmed attacks or account compromise.",
 
-       "For follow-up questions, call get_investigation_context only. "
-       "Do not call investigate_logs again  unless the analyst explicitly "
-       "provides new files or requests a new   investigation.",
-
-       "Use authentication_statistics directly for exact successful "
-       "and failed login counts. Never estimate or infer these numbers.",
-
-       "Set include_evidence to true only when the analyst asks for exact "
-       "evidence, timestamps, source files, or record numbers.",
-
-        "Use tool results only. Never invent events, users, hosts, "
-        "timestamps, source files, record numbers, or attacks.",
-
-        "Suspicious indicators are not confirmed attacks. Clearly state "
-        "evidence limitations and detection gaps.",
-
-        "For a new investigation, provide a short report of maximum "
-        "150 words. Include total records, total findings, trust score, "
-        "top risks, and 2 or 3 practical recommendations.",
-
-        "For follow-up questions, answer directly and briefly. Do not "
-        "repeat the full report unless the analyst asks for it.",
+"Report only event counts, alert details, timestamps, and evidence "
+"actually returned by the Food Ordering tool.",
     ],
     markdown=True,
 )
@@ -186,7 +278,10 @@ if __name__ == "__main__":
         print("=" * 55)
 
         try:
-            threatlens_agent.print_response(prompt, stream=True)
+            response = threatlens_agent.run(prompt)
+            report_text = str(response.content or "")
+            print("\n" + report_text)
+            save_soc_report(report_text)
 
             while True:
                 followup = input(
@@ -200,9 +295,16 @@ if __name__ == "__main__":
                     raise SystemExit
 
                 if followup:
-                    threatlens_agent.print_response(
+                    response = threatlens_agent.run(
                         f"""
-                        Call get_investigation_context when needed.
+                        Answer the analyst's follow-up using the
+                        appropriate existing investigation tool.
+
+                        If the question is about Food Ordering events,
+                        call get_food_ordering_security_events.
+
+                        If the question is about uploaded logs,
+                        call get_investigation_context.
 
                         Analyst question:
                         {followup}

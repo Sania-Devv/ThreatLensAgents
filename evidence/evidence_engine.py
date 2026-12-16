@@ -426,72 +426,48 @@ def analyze_logs(
 
     detect_web_brute_force(records, findings)
 
-    # ---------------------------------
-    # 4. Failed login followed by success
-    # ---------------------------------
+
+
+     # 4. Failed login followed by success
 
     success_groups = defaultdict(list)
 
     for record in auth_records:
-
         if is_successful_login(record):
-
-            user = get_value(
-                record,
-                "user",
-                "source_user",
-                "destination_user",
-            )
-
-            host = get_value(
-                record,
-                "host",
-                "source_host",
-                "destination_host",
-            )
+            user = get_value(record, "user", "source_user", "destination_user")
+            host = get_value(record, "host", "source_host", "destination_host")
 
             if user or host:
                 success_groups[(user, host)].append(record)
 
     for key, failed_group in failed_groups.items():
-
         successful_group = success_groups.get(key, [])
+        matched = []
 
         for failed in failed_group:
+            ft = parse_timestamp(failed.get("timestamp"))
 
-            failed_time = parse_timestamp(
-                failed.get("timestamp")
-            )
-
-            if failed_time is None:
+            if ft is None:
                 continue
 
             for successful in successful_group:
+                st = parse_timestamp(successful.get("timestamp"))
 
-                success_time = parse_timestamp(
-                    successful.get("timestamp")
-                )
+                if st is not None and 0 <= st - ft <= correlation_window:
+                    matched.extend([failed, successful])
 
-                if success_time is None:
-                    continue
+        # Remove duplicate records
+        matched = list({id(r): r for r in matched}.values())
 
-                difference = success_time - failed_time
+        if matched:
+            add_finding(
+                findings,
+                "Failed login followed by successful login",
+                "High",
+                f"Failed login followed by successful login for user={key[0]}, host={key[1]} within {correlation_window} seconds. Requires investigation.",
+                matched,
+            )
 
-                if 0 <= difference <= correlation_window:
-
-                    add_finding(
-                        findings,
-                        "Failed login followed by successful login",
-                        "High",
-                        (
-                            f"Successful login followed a failed "
-                            f"login for user={key[0]}, host={key[1]} "
-                            f"within {difference:g} seconds. "
-                            "This needs investigation but does not "
-                            "prove account compromise."
-                        ),
-                        [failed, successful],
-                    )
 
     # ---------------------------------
     # 5. Suspicious process activity

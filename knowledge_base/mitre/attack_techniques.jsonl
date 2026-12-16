@@ -1,0 +1,6 @@
+
+{"id":"T1078","name":"Valid Accounts","description":"Adversaries may use legitimate credentials to gain access to systems and evade security controls.","tactics":["initial-access","persistence","privilege-escalation","defense-evasion"]}
+{"id":"T1110","name":"Brute Force","description":"Adversaries may repeatedly attempt to guess or obtain valid account credentials.","tactics":["credential-access"]}
+{"id":"T1059.001","name":"PowerShell","description":"Adversaries may abuse PowerShell commands and scripts to execute malicious actions.","tactics":["execution"]}
+{"id":"T1021.001","name":"Remote Desktop Protocol","description":"Adversaries may use Remote Desktop Protocol to access and move between remote systems.","tactics":["lateral-movement"]}
+{"id":"T1021.002","name":"SMB/Windows Admin Shares","description":"Adversaries may use SMB and Windows administrative shares to access remote systems and move laterally.","tactics":["lateral-movement"]}
